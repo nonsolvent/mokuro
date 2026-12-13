@@ -46,7 +46,7 @@ with the Python of each install.
 Python 3.10+, with PyTorch installed for your hardware ([pytorch.org](https://pytorch.org/get-started/locally/)).
 
 ```commandline
-pip3 install https://github.com/nonsolvent/mokuro/archive/refs/heads/cpt-flex.tar.gz
+pip3 install https://github.com/nonsolvent/mokuro/archive/refs/heads/master.tar.gz
 ```
 
 The model (444 MB) and the text detector are downloaded on first use.
