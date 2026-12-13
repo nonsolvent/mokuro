@@ -1,170 +1,156 @@
+"""The whole program on generated pages (bench/make_pages.py): no real manga in the tests."""
 import json
-import shutil
-from difflib import SequenceMatcher
+import subprocess
+import sys
+import tomllib
+import zipfile
+from pathlib import Path
 
-import numpy as np
 import pytest
-from loguru import logger
 
+from bench.make_pages import fonts_available, make
+from bench.run import score
+from mokuro import stamp
 from mokuro.run import run
 
-MAX_COORD_DIFF = 2
-MAX_FONT_SIZE_REL_DIFF = 0.02
-MAX_TEXT_DIFF_CHARS = 2
-MIN_TEXT_SIMILARITY = 0.95
+ROOT = Path(__file__).resolve().parents[1]
+needs_fonts = pytest.mark.skipif(not fonts_available(), reason="the Japanese fonts for the generated pages are missing")
 
 
-@pytest.mark.parametrize(
-    "input_dir_name,disable_html",
-    [
-        ("test0", True),
-        ("test0", False),
-        ("test1_webp", True),
-        ("test4_avif", True),
-        ("test3_convert_legacy_ocr", False),
-        ("test3_convert_legacy_ocr", True),
-    ],
-)
-@pytest.mark.parametrize("disable_ocr", [True, False])
-def test_mokuro(
-    input_dir_name, disable_ocr, disable_html, tmp_path, input_data_root, expected_results_root, regenerate
-):
-    input_dir, expected_results_dir = _setup_and_run(
-        input_dir_name, disable_ocr, False, disable_html, tmp_path, input_data_root, expected_results_root, regenerate
+@pytest.fixture(scope="module")
+def pages(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("generated") / "pages"
+    truth = make(folder, count=3, seed=7)
+    return folder, truth
+
+
+def volume_from(pages, tmp_path, name="vol1"):
+    folder, truth = pages
+    target = tmp_path / "Title" / name
+    target.mkdir(parents=True)
+    for image in folder.iterdir():
+        (target / image.name).write_bytes(image.read_bytes())
+    return target, truth
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@needs_fonts
+def test_reads_the_generated_pages(pages, tmp_path):
+    volume, truth = volume_from(pages, tmp_path)
+    run(volume, force_cpu=True, disable_confirmation=True)
+
+    data = load(volume.with_name("vol1.mokuro"))
+    assert data["ocr_engine"] == stamp.ENGINE
+    assert data["title"] == "Title" and data["volume"] == "vol1" and len(data["pages"]) == 3
+    assert all(page["ocr_engine"] == stamp.ENGINE for page in data["pages"])
+    result = score(data["pages"], truth)
+    assert result["cer"] <= 1.0 and result["exact"] >= 90, result
+
+    cache = volume.parent / stamp.CACHE_DIR / "vol1"
+    assert sorted(p.name for p in cache.iterdir()) == ["001.json", "002.json", "003.json"]
+    assert not (volume.parent / "_ocr").exists()
+    html = volume.with_name("vol1.html").read_text(encoding="utf-8")
+    assert "panzoom" in html and data["pages"][0]["blocks"][0]["lines"][0] in html
+
+
+@needs_fonts
+def test_resumes_only_pages_of_the_same_model_revision(pages, tmp_path):
+    volume, _ = volume_from(pages, tmp_path)
+    cache = volume.parent / stamp.CACHE_DIR / "vol1"
+    cache.mkdir(parents=True)
+    kept = {"version": "0.4.0", "img_width": 1, "img_height": 1, "blocks": [], "ocr_engine": stamp.ENGINE, "kept": True}
+    (cache / "001.json").write_text(json.dumps(kept))
+    stale = {**kept, "ocr_engine": {**stamp.ENGINE, "model_revision": "older"}}
+    (cache / "002.json").write_text(json.dumps(stale))
+    (cache / "003.json").write_text(json.dumps({**kept, "ocr_engine": None}))  # upstream mokuro's pages have none
+
+    run(volume, force_cpu=True, disable_confirmation=True, disable_ocr=True, legacy_html=False)
+
+    assert load(cache / "001.json") == kept
+    for name in ("002.json", "003.json"):
+        page = load(cache / name)
+        assert "kept" not in page and page["ocr_engine"] == stamp.ENGINE and page["img_width"] == 1000
+
+
+@needs_fonts
+def test_disable_ocr_writes_empty_pages_without_loading_a_model(pages, tmp_path):
+    volume, _ = volume_from(pages, tmp_path)
+    code = (
+        "import sys; from mokuro.run import run;"
+        "run(sys.argv[1], force_cpu=True, disable_confirmation=True, disable_ocr=True);"
+        "assert 'manga_ocr_cpt.model' not in sys.modules and 'mokuro.recognizer' not in sys.modules"
     )
-
-    assert disable_html != (input_dir / "vol1.html").is_file()
-
-    json_paths = sorted((input_dir / "_ocr/vol1").iterdir())
-    expected_json_paths = sorted((expected_results_dir / "_ocr/vol1").iterdir())
-    _validate_cache_jsons(json_paths, expected_json_paths)
-
-    mokuro_paths = sorted(input_dir.glob("*.mokuro"))
-    expected_mokuro_paths = sorted(expected_results_dir.glob("*.mokuro"))
-    _validate_mokuro_files(mokuro_paths, expected_mokuro_paths)
+    subprocess.run([sys.executable, "-c", code, str(volume)], check=True, cwd=ROOT)
+    data = load(volume.with_name("vol1.mokuro"))
+    assert [page["blocks"] for page in data["pages"]] == [[], [], []]
+    assert [page["img_path"] for page in data["pages"]] == ["001.png", "002.png", "003.png"]
+    assert volume.with_name("vol1.html").is_file()
 
 
-@pytest.mark.parametrize("input_dir_name", ["test2_zip"])
-@pytest.mark.parametrize("unzip", [True, False])
-def test_mokuro_zip(input_dir_name, unzip, tmp_path, input_data_root, expected_results_root, regenerate):
-    input_dir, expected_results_dir = _setup_and_run(
-        input_dir_name, False, unzip, True, tmp_path, input_data_root, expected_results_root, regenerate
+@needs_fonts
+@pytest.mark.parametrize("unzip", [False, True])
+def test_zip_volumes(pages, tmp_path, unzip):
+    folder, _ = pages
+    archive = tmp_path / "Title" / "vol1.zip"
+    archive.parent.mkdir()
+    with zipfile.ZipFile(archive, "w") as zf:
+        for image in sorted(folder.iterdir()):
+            zf.write(image, image.name)
+
+    run(archive, force_cpu=True, disable_confirmation=True, disable_ocr=True, unzip=unzip, legacy_html=False)
+
+    data = load(archive.with_name("vol1.mokuro"))
+    assert len(data["pages"]) == 3
+    assert archive.with_name("vol1").is_dir() == unzip
+
+
+def test_writing_files_imports_no_torch():
+    code = (
+        "import sys; sys.modules['torch'] = None; sys.modules['transformers'] = None;"
+        "import mokuro, mokuro.mokuro_generator, mokuro.volume, mokuro.utils, mokuro.stamp;"
+        "import mokuro.legacy.overlay_generator;"
+        "from mokuro import MokuroGenerator; MokuroGenerator.generate_mokuro_file"
     )
-
-    json_paths = sorted((input_dir / "_ocr/vol1").iterdir())
-    expected_json_paths = sorted((expected_results_dir / "_ocr/vol1").iterdir())
-    _validate_cache_jsons(json_paths, expected_json_paths)
-
-    mokuro_paths = sorted(input_dir.glob("*.mokuro"))
-    expected_mokuro_paths = sorted(expected_results_dir.glob("*.mokuro"))
-    _validate_mokuro_files(mokuro_paths, expected_mokuro_paths)
-
-    if unzip:
-        assert (input_dir / "vol1").is_dir()
-
-        mokuro = json.loads((input_dir / "vol1.mokuro").read_text(encoding="utf-8"))
-        for page in mokuro["pages"]:
-            assert (input_dir / "vol1" / page["img_path"]).is_file()
-
-    else:
-        assert not (input_dir / "vol1").exists()
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
 
 
-def _setup_and_run(
-    input_dir_name, disable_ocr, unzip, disable_html, tmp_path, input_data_root, expected_results_root, regenerate
-):
-    input_dir = tmp_path / input_dir_name
-    tag = input_dir_name
-    if disable_ocr:
-        tag += "_disable_ocr"
-    if unzip:
-        tag += "_unzip"
-    if disable_html:
-        tag += "_disable_html"
-    expected_results_dir = expected_results_root / tag
+def test_recognizer_input_packs_patches_and_grid():
+    import numpy as np
+    from PIL import Image
 
-    shutil.copytree(input_data_root / input_dir_name, input_dir)
-    run(
-        parent_dir=input_dir,
-        force_cpu=True,
-        disable_confirmation=True,
-        disable_ocr=disable_ocr,
-        unzip=unzip,
-        legacy_html=not disable_html,
-    )
+    from mokuro.recognizer import BUDGET, FEAT, ROW, preprocess
 
-    if regenerate:
-        logger.warning("Regenerating expected results")
-        shutil.rmtree(expected_results_dir, ignore_errors=True)
-        shutil.copytree(
-            input_dir, expected_results_dir, ignore=shutil.ignore_patterns("*.jpg", "*.webp", "*.avif", "*.zip")
-        )
-
-    return input_dir, expected_results_dir
+    tall = Image.fromarray(np.full((400, 40, 3), 200, np.uint8))
+    wide = Image.fromarray(np.full((40, 400, 3), 30, np.uint8))
+    rows = preprocess([tall, wide])
+    assert rows.shape == (2, ROW) and ROW == BUDGET * FEAT + 2
+    for row in rows:
+        gh, gw = int(row[-2]), int(row[-1])
+        assert gh * gw <= BUDGET
+        assert not row[gh * gw * FEAT : -2].any()  # padding patches stay empty
+    assert int(rows[0, -2]) > int(rows[0, -1]) and int(rows[1, -2]) < int(rows[1, -1])
+    assert preprocess([]) is None
 
 
-def _validate_cache_jsons(json_paths, expected_json_paths):
-    assert [path.name for path in expected_json_paths] == [path.name for path in json_paths]
+def test_post_process_matches_manga_ocr():
+    from mokuro.recognizer import post_process
 
-    for json_path, expected_json_path in zip(json_paths, expected_json_paths):
-        result = json.loads(json_path.read_text(encoding="utf-8"))
-        expected_result = json.loads(expected_json_path.read_text(encoding="utf-8"))
-        _validate_page(result, expected_result, json_path.name)
+    assert post_process("ab 12…・・") == "ａｂ１２．．．．．"  # manga_ocr.ocr.post_process gives the same
 
 
-def _validate_mokuro_files(json_paths, expected_json_paths):
-    assert [path.name for path in expected_json_paths] == [path.name for path in json_paths]
-
-    for json_path, expected_json_path in zip(json_paths, expected_json_paths):
-        result = json.loads(json_path.read_text(encoding="utf-8"))
-        expected_result = json.loads(expected_json_path.read_text(encoding="utf-8"))
-
-        assert result["title"] == expected_result["title"]
-        assert result["volume"] == expected_result["volume"]
-        assert len(result["pages"]) == len(expected_result["pages"])
-
-        for page, expected_page in zip(result["pages"], expected_result["pages"]):
-            assert page["img_path"] == expected_page["img_path"]
-            _validate_page(page, expected_page, f"{json_path.name}:{page['img_path']}")
+def test_every_non_python_file_is_packaged():
+    """A GitHub archive has no .git, so setuptools_scm finds nothing: pyproject.toml has to list them."""
+    patterns = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]["mokuro"]
+    packaged = {p for pattern in patterns for p in (ROOT / "mokuro").glob(pattern)}
+    files = {p for p in (ROOT / "mokuro").rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".py"}
+    assert files == packaged
 
 
-def _validate_page(page, expected_page, label):
-    """Compare a page against expected results, tolerating small numerical and OCR differences.
+def test_stamp_matches_the_pinned_model():
+    from mokuro import recognizer
 
-    Results depend on the exact versions of the image decoding, detection and OCR libraries, so
-    coordinates can shift by a pixel and the odd ambiguous glyph can be read differently. The
-    structure of the result has to match exactly.
-    """
-    assert page["img_width"] == expected_page["img_width"], label
-    assert page["img_height"] == expected_page["img_height"], label
-    assert len(page["blocks"]) == len(expected_page["blocks"]), label
-
-    for i, (block, expected_block) in enumerate(zip(page["blocks"], expected_page["blocks"])):
-        block_label = f"{label} block {i}"
-        assert block["vertical"] == expected_block["vertical"], block_label
-        assert block["font_size"] == pytest.approx(expected_block["font_size"], rel=MAX_FONT_SIZE_REL_DIFF), block_label
-        _validate_coords(block["box"], expected_block["box"], block_label)
-        _validate_coords(block["lines_coords"], expected_block["lines_coords"], block_label)
-
-    text = _page_text(page)
-    expected_text = _page_text(expected_page)
-    matcher = SequenceMatcher(None, text, expected_text)
-
-    # a few characters may differ on any page, and a small fraction of a long one
-    diff = sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal")
-    assert diff <= MAX_TEXT_DIFF_CHARS or matcher.ratio() >= MIN_TEXT_SIMILARITY, (
-        f"{label}: {diff} characters differ\n{text}\n{expected_text}"
-    )
-
-
-def _validate_coords(coords, expected_coords, label):
-    coords = np.asarray(coords, dtype=float)
-    expected_coords = np.asarray(expected_coords, dtype=float)
-
-    assert coords.shape == expected_coords.shape, label
-    max_diff = np.abs(coords - expected_coords).max(initial=0)
-    assert max_diff <= MAX_COORD_DIFF, f"{label}: coordinates differ by {max_diff}"
-
-
-def _page_text(page):
-    return "".join(line for block in page["blocks"] for line in block["lines"])
+    assert recognizer.MODEL == stamp.MODEL and recognizer.REVISION == stamp.REVISION
+    assert stamp.ENGINE["model"] == stamp.MODEL and stamp.ENGINE["model_revision"] == stamp.REVISION

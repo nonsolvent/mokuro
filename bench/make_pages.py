@@ -106,10 +106,9 @@ def page(rng, fonts):
     return img, boxes
 
 
-def main():
-    folder = Path(sys.argv[1])
-    count = int(sys.argv[2]) if len(sys.argv) > 2 else 24
-    rng = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
+def make(folder: Path, count: int = 24, seed: int = 1) -> dict:
+    """Writes the pages into folder and truth.json beside it; returns the truth."""
+    rng = random.Random(seed)
     fonts = {(p, s): ImageFont.truetype(p, s, index=i) for p, i in FONTS for s in (28, 30, 32, 36, 40, 44)}
     folder.mkdir(parents=True, exist_ok=True)
     truth = {}
@@ -118,6 +117,15 @@ def main():
         img.save(folder / f"{n:03d}.png")
         truth[f"{n:03d}"] = boxes
     (folder.parent / "truth.json").write_text(json.dumps(truth, ensure_ascii=False, indent=1), encoding="utf-8")
+    return truth
+
+
+def fonts_available() -> bool:
+    return all(Path(p).is_file() for p, _ in FONTS)
+
+
+def main():
+    make(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 24, int(sys.argv[3]) if len(sys.argv) > 3 else 1)
 
 
 if __name__ == "__main__":
