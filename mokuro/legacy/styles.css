@@ -71,6 +71,20 @@ body {
     display: table;
 }
 
+/* Lines placed one by one on their quads (line_layout.py): a line is as thick as its font size.
+   No border, which would move the lines: the box outline shows instead. */
+.textBox.perLine, .textBox.perLine:hover, .pageContainer:hover .textBox.perLine {
+    border: 0;
+}
+.pageContainer:hover .textBox.perLine {
+    outline: 2px solid var(--textBoxBorderHoverColor);
+}
+.textBox.perLine p {
+    position: absolute;
+    line-height: 1;
+    font-kerning: none;
+}
+
 .hovered {
     background: rgb(255, 255, 255);
     border: 1px solid rgba(0, 0, 0, 0);

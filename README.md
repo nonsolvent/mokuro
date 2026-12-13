@@ -14,8 +14,16 @@ Made for [mokuro manager](https://github.com/nonsolvent/mokuromanager), and work
   search is removed. It runs with the author's [manga-ocr-CPT](https://github.com/muscgab/manga-ocr-CPT) code;
   `transformers` and manga-ocr are no longer needed. manga-ocr's text clean-up is kept, so the text looks
   like any other mokuro output.
+- **Big text capped in the `.mokuro`** (`size_cap.py`): `font_size` and each line quad's thickness are capped at
+  40 px (the detected size stays in `font_size_raw`; the page cache keeps what was detected). Mokuro Reader
+  sizes text from the quads, so a big sound effect no longer fills the screen there. Smaller text is unchanged.
+- **The HTML lays lines out as Mokuro Reader does** (`legacy/line_layout.py`): each line on its own quad, sized
+  from the step between characters (one size per balloon), letter-spaced to fill it, tilted quads turned, `...`
+  shown as `…`. The old page flowed a balloon's lines at one block size, clamped to 12–32 px. Checked against the
+  real reader: same size, same tilt, characters within 2 px. Blocks with smaller letters lie on top where boxes
+  overlap (a block's largest letters decide), instead of the smaller box.
 - **Everything else is GolyBidoof's:** comic-text-detector, line crops, the parallel page pipeline, lazy mask
-  refinement, CPU shards, and the `.mokuro` and `.html` output.
+  refinement, CPU shards, and the `.mokuro` format.
 - **Page cache:** `_ocr_cpt/<volume>/` instead of `_ocr/`, and every page and `.mokuro` carries `ocr_engine`
   (model and revision). Only cached pages of the same model revision are resumed, so a volume never mixes
   text from two models.

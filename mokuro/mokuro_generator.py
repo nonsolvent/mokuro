@@ -14,6 +14,7 @@ from mokuro.config import (
     get_default_ocr_batch_size,
     get_device,
 )
+from mokuro.size_cap import cap_page
 from mokuro.stamp import ENGINE, is_current
 from mokuro.utils import dump_json, load_json
 from mokuro.volume import Volume
@@ -392,7 +393,7 @@ class MokuroGenerator:
                 img_path_rel = img_paths[key]
                 page_json = load_json(volume.path_ocr_cache / json_path_rel)
                 page_json["img_path"] = str(img_path_rel).replace("\\", "/")
-                out["pages"].append(page_json)
+                out["pages"].append(cap_page(page_json))  # big text capped; the cache keeps what was detected
             except Exception as e:
                 if ignore_errors:
                     logger.error(e)

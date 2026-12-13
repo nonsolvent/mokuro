@@ -8,6 +8,8 @@ from yattag import Doc
 
 from mokuro import __version__
 from mokuro.env import ASSETS_PATH
+from mokuro.legacy.line_layout import largest_letters, layout_block, shown
+from mokuro.size_cap import cap_page
 from mokuro.utils import load_json
 from mokuro.volume import Volume
 
@@ -249,22 +251,19 @@ def dropdown_menu(doc, tag, text):
 def get_page_html(result, img_path):
     doc, tag, text = Doc().tagtext()
 
-    # assign z-index ordering from largest to smallest boxes,
-    # so that smaller boxes don't get hidden underneath larger ones
-    if len(result["blocks"]) > 0:
-        boxes = np.array([b["box"] for b in result["blocks"]])
-        areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-        z_idxs = np.argsort(np.argsort(-areas)) + 10
-    else:
-        z_idxs = []
+    # Smaller letters on top (fork rule): where boxes overlap, dialogue lies over the sound effect
+    # around it. Measured on the detected lines, before the cap; then the page as the .mokuro has it.
+    z_idxs = stacking(result["blocks"])
+    result = cap_page(result)
 
     with tag("div", klass="pageContainer", style=get_container_style(result, quote(str(img_path.as_posix())))):
         for result_blk, z_index in zip(result["blocks"], z_idxs):
             box_style = get_box_style(result_blk, z_index, result["img_width"], result["img_height"])
-            with tag("div", klass="textBox", style=box_style):
-                for line in result_blk["lines"]:
-                    with tag("p"):
-                        text(line)
+            placed = layout_block(result_blk)  # each line on its quad, as readers of the .mokuro draw it
+            with tag("div", klass="textBox perLine" if placed else "textBox", style=box_style):
+                for i, line in enumerate(result_blk["lines"]):
+                    with tag("p", style=get_line_style(placed[i]) if placed else None):
+                        text(shown(line))
 
     html = doc.getvalue()
     return html
@@ -300,6 +299,28 @@ def get_box_style(result_blk, z_index, W, H, expand=0):
 
     box_style = " ".join(f"{k}:{v};" for k, v in box_style.items())
     return box_style
+
+
+def stacking(blocks):
+    """z-index per block: a block's largest letters decide (a balloon may mix sizes); larger
+    letters lower, smaller ones on top; equal letters by box area, the larger below."""
+
+    def key(i):
+        b = blocks[i]
+        x0, y0, x1, y1 = b["box"]
+        return (-largest_letters(b), -(x1 - x0) * (y1 - y0))
+
+    z = [0] * len(blocks)
+    for rank, i in enumerate(sorted(range(len(blocks)), key=key)):
+        z[i] = rank + 10
+    return z
+
+
+def get_line_style(line):
+    style = f"left:{line['x']}px; top:{line['y']}px; font-size:{line['fs']}px; letter-spacing:{line['ls']}px;"
+    if line.get("rot"):
+        style += f" transform:rotate({line['rot']}deg); transform-origin:{line['ox']}px {line['oy']}px;"
+    return style
 
 
 def get_container_style(result, img_path):
