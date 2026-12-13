@@ -53,8 +53,10 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["mokuro*", "comic_text_detector*"]
 
+# Listed explicitly: a GitHub archive has no .git, so setuptools_scm can't find them there.
 [tool.setuptools.package-data]
 comic_text_detector = ["LICENSE"]
+mokuro = ["assets/*.js", "assets/icons/*.svg", "legacy/*.js", "legacy/*.css"]
 
 [tool.setuptools.dynamic]
 version = {attr = "mokuro._version.__version__"}
