@@ -4,7 +4,7 @@ authors = [
     {name = "GolyBidoof"},
     {name = "Maciej Budyś", email = "kha-white@mail.com"},
 ]
-description = "Browser reader for manga with selectable text (performance-optimized fork)"
+description = "Browser reader for manga with selectable text (performance-optimized fork, manga-ocr-base-CPT-flex recognizer)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
@@ -16,7 +16,9 @@ dynamic = ["version"]
 dependencies = [
     "fire",
     "loguru",
-    "manga-ocr>=0.1.7",
+    "huggingface_hub",
+    "jaconv",
+    "manga-ocr-cpt @ https://github.com/muscgab/manga-ocr-CPT/archive/3a267af89df14d4e399a3a7a82c924eb6eebf3fb.tar.gz",
     "natsort",
     "numpy",
     "opencv-python>=4.1.2",
@@ -29,7 +31,6 @@ dependencies = [
     "torch>=1.7.0",
     "torchsummary",
     "torchvision>=0.8.1",
-    "transformers>=4.25.0",
     "tqdm>=4.41.0",
     "yattag",
 ]

@@ -1,7 +1,6 @@
 import queue
 from json import JSONDecodeError
 
-import torch
 from loguru import logger
 from tqdm import tqdm
 
@@ -15,14 +14,14 @@ from mokuro.config import (
     get_default_ocr_batch_size,
     get_device,
 )
-from mokuro.manga_page_ocr import MangaPageOcr
-from mokuro.pipeline import InlinePool, WorkerPool
+from mokuro.stamp import ENGINE, is_current
 from mokuro.utils import dump_json, load_json
 from mokuro.volume import Volume
 
 
 def write_page_json(path_ocr_cache, img_path_rel, result):
-    """Write one page's OCR result to ``_ocr/<volume>/<page>.json`` (upstream layout)."""
+    """Write one page's OCR result to ``_ocr_cpt/<volume>/<page>.json``, stamped with the recognizer."""
+    result = {**result, "ocr_engine": ENGINE}
     json_path = (path_ocr_cache / img_path_rel).with_suffix(".json")
     json_path.parent.mkdir(parents=True, exist_ok=True)
     dump_json(result, json_path)
@@ -62,6 +61,8 @@ def process_pages(
     Returns the number of pages written; ``on_page_done(1)`` is called for
     every finished (written or skipped) page.
     """
+    import torch
+
     bs = int(ocr_batch_size)
     n = len(pages)
     if n == 0:
@@ -197,7 +198,7 @@ def process_pages(
 class MokuroGenerator:
     def __init__(
         self,
-        pretrained_model_name_or_path="kha-white/manga-ocr-base",
+        pretrained_model_name_or_path=None,
         force_cpu=False,
         disable_ocr=False,
         num_workers=None,
@@ -259,6 +260,9 @@ class MokuroGenerator:
                     {"ocr_batch_size": self.ocr_batch_size, "num_beams": self.kwargs.get("num_beams")},
                 )
             return
+        from mokuro.manga_page_ocr import MangaPageOcr
+        from mokuro.pipeline import InlinePool, WorkerPool
+
         if self.mpocr is None:
             self.mpocr = MangaPageOcr(
                 self.pretrained_model_name_or_path,
@@ -314,9 +318,10 @@ class MokuroGenerator:
             json_path = volume.get_ocr_path(img_path_rel)
             if not no_cache and json_path.is_file():
                 try:
-                    load_json(json_path)
-                    n_cached += 1
-                    continue
+                    if is_current(load_json(json_path)):
+                        n_cached += 1
+                        continue
+                    logger.info(f"Cached OCR for {img_path_rel} is from another model. Re-processing.")
                 except (FileNotFoundError, JSONDecodeError, UnicodeDecodeError) as e:
                     logger.warning(f"Error loading cached OCR for {img_path_rel}: {e}. Re-processing.")
             to_process.append((key, img_path_rel))
@@ -375,6 +380,7 @@ class MokuroGenerator:
             "title_uuid": volume.title.uuid,
             "volume": volume.name,
             "volume_uuid": volume.uuid,
+            "ocr_engine": ENGINE,
             "pages": [],
         }
 

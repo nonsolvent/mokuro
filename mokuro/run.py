@@ -14,7 +14,7 @@ from mokuro.volume import VolumeCollection
 def run(
     *paths: Sequence[str | Path] | None,
     parent_dir: str | Path | None = None,
-    pretrained_model_name_or_path: str = "kha-white/manga-ocr-base",
+    pretrained_model_name_or_path: str | None = None,
     force_cpu: bool = False,
     disable_confirmation: bool = False,
     disable_ocr: bool = False,

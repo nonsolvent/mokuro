@@ -32,7 +32,6 @@ import os
 import platform
 import subprocess
 
-import torch
 
 # ===========================================================================
 # EDIT ME: per-machine tuning knobs
@@ -169,6 +168,8 @@ def get_device(force_cpu: bool = False) -> str:
     """Return the compute device: ``"cuda"`` (also ROCm), ``"mps"`` or ``"cpu"``."""
     if force_cpu:
         return "cpu"
+    import torch
+
     if torch.cuda.is_available():
         return "cuda"
     if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():

@@ -5,6 +5,7 @@ from typing import ClassVar
 from loguru import logger
 from natsort import natsorted
 
+from mokuro.stamp import CACHE_DIR
 from mokuro.utils import dump_json, get_path_format, load_json, unzip
 
 
@@ -91,7 +92,7 @@ class Volume:
 
     @property
     def path_ocr_cache(self):
-        return self.path_mokuro.parent / "_ocr" / self.path_mokuro.stem
+        return self.path_mokuro.parent / CACHE_DIR / self.path_mokuro.stem
 
     def get_ocr_path(self, img_path_rel):
         """Path to the cached OCR JSON for a page image (mirrors upstream layout)."""

@@ -2,30 +2,23 @@ import os
 
 import torch
 from loguru import logger
-from manga_ocr import MangaOcr
-from manga_ocr.ocr import post_process as ocr_post_process
 
 from comic_text_detector.inference import TextDetector, letterbox_input, normalize_input
 from mokuro import __version__
 from mokuro import config as _config
-from mokuro.beam import BeamSearchOCR
 from mokuro.cache import cache
 from mokuro.config import (
     ALLOW_CUDNN_TF32,
-    BEAM_SYNC_LAG,
     DETECTOR_CPU_CHANNELS_LAST,
     FUSE_CONV_BN,
     LAZY_MASK_REFINE,
-    NUM_BEAMS,
-    OCR_PREPROCESS_SINGLE_PLANE,
-    SKIP_CROSS_ATTN_CACHE_REORDER,
-    USE_CUSTOM_BEAM,
     USE_TORCH_COMPILE,
     get_default_ocr_batch_size,
     get_device,
 )
-from mokuro.hf_patches import install_skip_cross_attn_cache_reorder
 from mokuro.page_ops import extract_crops, ocr_preprocess, postprocess_page
+from mokuro.recognizer import Recognizer
+from mokuro.stamp import ENGINE
 from mokuro.page_ops import split_into_chunks as _split_into_chunks
 from mokuro.utils import imread
 
@@ -57,7 +50,7 @@ class MangaPageOcr:
 
     def __init__(
         self,
-        pretrained_model_name_or_path="kha-white/manga-ocr-base",
+        pretrained_model_name_or_path=None,
         force_cpu=False,
         detector_input_size=1024,
         text_height=64,
@@ -103,37 +96,22 @@ class MangaPageOcr:
                 except Exception as e:  # noqa: BLE001 - optional layout; keep the default memory format
                     logger.warning(f"channels_last for text detector skipped: {e}")
 
-            self.mocr = MangaOcr(pretrained_model_name_or_path, force_cpu)
-
-            # OCR precision on GPUs: fp32 (default, identical to upstream) or
-            # fp16 (--fp16 / USE_FP16; faster, not exact, see config.py).
-            if device != "cpu" and _config.USE_FP16:
-                try:
-                    self.mocr.model.to(device)
-                    self.mocr.model.half()
-                    logger.info(f"Moved MangaOcr model to {device} (half precision)")
-                except Exception as e:  # noqa: BLE001 - run on the default device/precision instead
-                    logger.warning(f"Could not move model to {device}: {e}. Falling back to default.")
-
-            # Beam search: mokuro/beam.py by default; transformers' generate()
-            # (with the cache-reorder patch) as the fallback for non-default
-            # decoding settings.
-            self._beam = BeamSearchOCR(self.mocr.model, sync_lag=BEAM_SYNC_LAG) if USE_CUSTOM_BEAM else None
-            if SKIP_CROSS_ATTN_CACHE_REORDER:
-                install_skip_cross_attn_cache_reorder(self.mocr.model)
+            # Recognizer: manga-ocr-base-CPT-flex (mokuro/recognizer.py). On CUDA its encoder runs in fp16 as the
+            # model was evaluated; --fp16 also puts the decoder in fp16 there.
+            self.recognizer = Recognizer(
+                pretrained_model_name_or_path, device, half_decoder=device == "cuda" and _config.USE_FP16
+            )
 
             # Experimental (off by default; measured slower than eager on the
             # GPUs tested): torch.compile in the default inductor mode.
             if device == "cuda" and USE_TORCH_COMPILE and hasattr(torch, "compile"):
                 try:
                     self.text_detector.net = torch.compile(self.text_detector.net)
-                    self.mocr.model.encoder = torch.compile(self.mocr.model.encoder, dynamic=True)
                     logger.info("Compiled models with torch.compile (USE_TORCH_COMPILE)")
                 except Exception as e:  # noqa: BLE001 - experimental; eager mode is the fallback
                     logger.debug(f"torch.compile skipped: {e}")
 
             self._device = device
-            self.single_plane = bool(OCR_PREPROCESS_SINGLE_PLANE)
             # set by the generator when worker processes are in use: the
             # detector's host copies then go straight into shared memory.
             self._share = False
@@ -152,7 +130,7 @@ class MangaPageOcr:
             for (blk_idx, line_idx), text in zip(crop_metadata, all_texts):
                 result["blocks"][blk_idx]["lines"][line_idx] += text
 
-        return result
+        return {**result, "ocr_engine": ENGINE}
 
     # ---- per-page pipeline pieces --------------------------------------
     @property
@@ -175,8 +153,6 @@ class MangaPageOcr:
         return {
             "input_size": self.detector_input_size,
             "pp_kwargs": self.page_ops_kwargs(),
-            "single_plane": self.single_plane,
-            "processor": None if self.single_plane else self.mocr.processor,
             "config": _config.snapshot(),
         }
 
@@ -226,81 +202,22 @@ class MangaPageOcr:
             img, blk_list, mask_refined, self.text_height, self.max_ratio_vert, self.max_ratio_hor, self.anchor_window
         )
 
-    def recognize_text(self, crops, batch_size=None, **generation_kwargs):
-        """Run batched OCR over a list of PIL crops, returning one text per crop.
-
-        Decoding defaults match manga-ocr's behaviour exactly: the model's own
-        generation config (beam search, ``num_beams=4``) is used unless
-        overridden (e.g. ``num_beams=1`` for greedy decoding). The machine-wide
-        default for ``batch_size`` and ``num_beams`` lives in ``mokuro/config.py``.
-        """
+    def recognize_text(self, crops, batch_size=None, **_generation_kwargs):
+        """Run batched OCR over a list of PIL crops, returning one text per crop."""
         all_texts = []
-
         if batch_size is None:
             batch_size = get_default_ocr_batch_size(self._device == "cpu")
-
-        gen_args = self.generation_args(**generation_kwargs)
-
         for i in range(0, len(crops), batch_size):
-            pixel_values = ocr_preprocess(crops[i : i + batch_size], self.mocr.processor, self.single_plane)
-            all_texts.extend(self.generate_texts(pixel_values, gen_args))
-
+            all_texts.extend(self.generate_texts(ocr_preprocess(crops[i : i + batch_size]), {}))
         return all_texts
 
-    def generation_args(self, **generation_kwargs):
-        """Resolved generate() kwargs (model generation config + overrides).
+    def generation_args(self, **_generation_kwargs):
+        """Kept for the pipeline's call signature: CPT-flex always decodes greedily."""
+        return {}
 
-        Explicit ``None`` values fall back to the model's generation config
-        (manga-ocr's ``__call__`` passes no decoding overrides at all); a
-        machine-wide ``NUM_BEAMS`` in mokuro/config.py wins over the model
-        config unless the caller passed ``num_beams`` explicitly.
-        """
-        gen_config = self.mocr.model.generation_config
-        gen_args = {
-            "max_length": getattr(gen_config, "max_length", 300),
-            "num_beams": getattr(gen_config, "num_beams", 1),
-            "do_sample": getattr(gen_config, "do_sample", False),
-            "use_cache": True,
-        }
-        overrides = {k: v for k, v in generation_kwargs.items() if v is not None}
-        if NUM_BEAMS is not None and "num_beams" not in overrides:
-            overrides["num_beams"] = NUM_BEAMS
-        gen_args.update(overrides)
-        return gen_args
-
-    def generate_texts(self, pixel_values, gen_args):
-        """OCR one preprocessed batch (float32 CPU tensor from ``page_ops.ocr_preprocess``,
-        ``(N,1,224,224)`` or ``(N,3,224,224)``) -> list of texts."""
-        device = self.mocr.model.device
-        model_dtype = next(self.mocr.model.parameters()).dtype
-
-        pixel_values = pixel_values.to(device, non_blocking=True)
-        if model_dtype == torch.float16:
-            pixel_values = pixel_values.half()
-        if pixel_values.shape[1] == 1:
-            # single grayscale plane -> the model's 3 identical channels
-            pixel_values = pixel_values.expand(-1, 3, -1, -1).contiguous()
-
-        with torch.inference_mode():
-            if self._beam is not None and self._beam.matches(gen_args):
-                generated_ids = self._beam.generate(pixel_values)
-            else:
-                generated_ids = self.mocr.model.generate(pixel_values, **gen_args)
-
-        texts = self.mocr.tokenizer.batch_decode(generated_ids, skip_special_tokens=True)
-        out = []
-        for text in texts:
-            # batch_decode can return bare token ids (int) for some inputs;
-            # post_process (jaconv/tokenizer) calls str methods on the item
-            # and would raise "'int' object has no attribute 'lower'".
-            if not isinstance(text, str):
-                _log_once(
-                    "non-str decode item in recognize_text batch "
-                    f"(type={type(text).__name__}, value={text!r}); coercing to str"
-                )
-                text = str(text) if text is not None else ""
-            out.append(ocr_post_process(text))
-        return out
+    def generate_texts(self, pixel_values, gen_args=None):
+        """OCR one batch of packed rows from ``page_ops.ocr_preprocess`` -> list of texts."""
+        return self.recognizer(pixel_values)
 
     @staticmethod
     def split_into_chunks(img, mask_refined, blk, line_idx, textheight, max_ratio=16, anchor_window=2):
