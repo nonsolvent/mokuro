@@ -17,6 +17,7 @@ Made for [mokuro manager](https://github.com/nonsolvent/mokuromanager), and work
 - **Big text capped in the `.mokuro`** (`size_cap.py`): `font_size` and each line quad's thickness are capped at
   40 px (the detected size stays in `font_size_raw`; the page cache keeps what was detected). Mokuro Reader
   sizes text from the quads, so a big sound effect no longer fills the screen there. Smaller text is unchanged.
+- **The HTML is bokuno's viewer** (`legacy/overlay_generator.py`, MIT, from [bokuno](https://github.com/nonsolvent/bokuno)), so both of mokuromanager's models give the same page: dark view, tap or keys to turn pages, two-page spreads, pinch zoom on phones, T for all text. mokuro's own overlay page (`script.js`, `styles.css`) is gone.
 - **The HTML lays lines out as Mokuro Reader does** (`legacy/line_layout.py`): each line on its own quad, sized
   from the step between characters (one size per balloon), letter-spaced to fill it, tilted quads turned, `...`
   shown as `…`. The old page flowed a balloon's lines at one block size, clamped to 12–32 px. Checked against the
