@@ -53,7 +53,9 @@ def test_reads_the_generated_pages(pages, tmp_path):
     assert sorted(p.name for p in cache.iterdir()) == ["001.json", "002.json", "003.json"]
     assert not (volume.parent / "_ocr").exists()
     html = volume.with_name("vol1.html").read_text(encoding="utf-8")
-    assert "panzoom" in html and data["pages"][0]["blocks"][0]["lines"][0] in html
+    # bokuno's viewer (overlay_generator), each line placed, the text in it, named "volume – title".
+    assert 'id="spread"' in html and '"at":[{' in html and "<title>vol1 \u2013 Title</title>" in html
+    assert data["pages"][0]["blocks"][0]["lines"][0] in html
 
 
 @needs_fonts

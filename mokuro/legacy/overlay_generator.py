@@ -1,309 +1,46 @@
-import shutil
-from pathlib import Path
+"""The volume's .html: page images with the OCR text over them, in one file.
+
+The viewer is bokuno's (github.com/nonsolvent/bokuno, `html.py`, MIT, by the same owner as this
+fork's changes), so a volume read with either model looks and works the same: dark page view,
+page turns by tapping or keys, two-page spreads, pinch zoom on phones, all text with T. TEMPLATE
+is a copy of bokuno's; mokuromanager's tests check that the two stay identical. This file fills
+in the data: lines placed as Mokuro Reader places them (line_layout), big text capped as in the
+.mokuro (size_cap), blocks with smaller letters on top (largest_letters).
+
+Images are linked as <volume folder>/<page>, so the .html stays beside the volume folder.
+Replaces mokuro's own overlay page (its script.js and styles.css). Fork addition (mokuromanager).
+"""
+
+import html as html_lib
+import json
 from urllib.parse import quote
 
-import numpy as np
 from loguru import logger
-from yattag import Doc
 
-from mokuro import __version__
-from mokuro.env import ASSETS_PATH
 from mokuro.legacy.line_layout import largest_letters, layout_block, shown
-from mokuro.size_cap import cap_page
+from mokuro.size_cap import MAX_FONT_SIZE, cap_block
 from mokuro.utils import load_json
 from mokuro.volume import Volume
 
-SCRIPT_PATH = Path(__file__).parent / "script.js"
-STYLES_PATH = Path(__file__).parent / "styles.css"
-PANZOOM_PATH = ASSETS_PATH / "panzoom.min.js"
-ICONS_PATH = ASSETS_PATH / "icons"
 
-ABOUT = f"""
-<p>HTML overlay generated with <a href="https://github.com/kha-white/mokuro" target="_blank">mokuro</a> version {__version__}</p>
-<p>Instructions:</p>
-<ul>
-<li>Navigate pages with:
-    <ul>
-    <li>menu buttons</li>
-    <li>Page Up, Page Down, Home, End keys</li>
-    <li>by clicking left/right edge of the screen</li>
-    </ul>
-<li>Click &#10005; button to hide the menu. To bring it back, clip top-left corner of the screen.</li>
-<li>Select "editable boxes" option, to edit text recognized by OCR. Changes are not saved, it's only for ad-hoc fixes when using look-up dictionary.</li>
-<li>E-ink mode turns off animations and simulates display refresh on each page turn.</li>
-</ul>
-"""
-
-ABOUT_DEMO = (
-    ABOUT
-    + """
-<br/>
-<p>This demo contains excerpt from <a href="http://www.manga109.org/en/download_s.html" target="_blank">Manga109-s dataset</a>.</p>
-<p>うちの猫’ず日記 &copy; がぁさん</p>
-"""
-)
-
-
-def generate_legacy_html(volume: Volume, as_one_file=True, is_demo=False, ignore_errors=False):
-    assert volume.path_in.is_dir(), f"{volume.path_in} must be a directory"
-    out_dir = volume.path_title
-
-    if not as_one_file:
-        shutil.copy(SCRIPT_PATH, out_dir / "script.js")
-        shutil.copy(STYLES_PATH, out_dir / "styles.css")
-        shutil.copy(PANZOOM_PATH, out_dir / "panzoom.min.js")
-
-    img_paths = volume.get_img_paths()
-
-    page_htmls = []
-
-    for img_path_rel in img_paths.values():
-        try:
-            json_path = (volume.path_ocr_cache / img_path_rel).with_suffix(".json")
-            assert json_path.is_file(), f"missing {json_path}"
-            result = load_json(json_path)
-            page_html = get_page_html(result, volume.path_in.name / img_path_rel)
-            page_htmls.append(page_html)
-        except Exception as e:
-            if ignore_errors:
-                logger.error(e)
-            else:
-                raise
-
-    if is_demo:
-        html_title = f"mokuro {__version__} demo"
-    else:
-        html_title = f"{volume.name} | mokuro"
-    index_html = get_index_html(page_htmls, html_title, as_one_file, is_demo)
-    (out_dir / (volume.path_in.name + ".html")).write_text(index_html, encoding="utf-8")
-
-
-def get_index_html(page_htmls, html_title, as_one_file=True, is_demo=False):
-    doc, tag, text = Doc().tagtext()
-
-    with tag("html"):
-        doc.asis('<meta content="text/html;charset=utf-8" http-equiv="Content-Type">')
-        doc.asis('<meta content="utf-8" http-equiv="encoding">')
-        doc.asis(
-            '<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, user-scalable=no"/>'
-        )
-
-        with tag("head"):
-            with tag("title"):
-                text(html_title)
-
-            if as_one_file:
-                with tag("style"):
-                    doc.asis(STYLES_PATH.read_text())
-            else:
-                with tag("link", rel="stylesheet", href="styles.css"):
-                    pass
-
-        with tag("body"):
-            top_menu(doc, tag, text, len(page_htmls))
-
-            with tag("div", id="dimOverlay"):
-                pass
-
-            with tag("div", id="popupAbout", klass="popup"):
-                if is_demo:
-                    doc.asis(ABOUT_DEMO)
-                else:
-                    doc.asis(ABOUT)
-
-            with tag("a", id="leftAScreen", href="#"):
-                pass
-
-            with tag("a", id="rightAScreen", href="#"):
-                pass
-
-            with tag("div", id="pagesContainer"):
-                for i, page_html in enumerate(page_htmls):
-                    with tag("div", id=f"page{i}", klass="page"):
-                        doc.asis(page_html)
-
-                with tag("a", id="leftAPage", href="#"):
-                    pass
-
-                with tag("a", id="rightAPage", href="#"):
-                    pass
-
-            if as_one_file:
-                with tag("script"):
-                    doc.asis(PANZOOM_PATH.read_text())
-
-                with tag("script"):
-                    doc.asis(SCRIPT_PATH.read_text())
-            else:
-                with tag("script", src="panzoom.min.js"):
-                    pass
-
-                with tag("script", src="script.js"):
-                    pass
-
-                if is_demo:
-                    with tag("script"):
-                        doc.asis("showAboutOnStart=true;")
-
-    html = doc.getvalue()
-    return html
-
-
-def top_menu(doc, tag, text, num_pages):
-    with tag("a", id="showMenuA", href="#"):
-        pass
-
-    with tag("div", id="topMenu"):
-        with tag("button", id="buttonHideMenu", klass="menuButton"):
-            doc.asis(get_icon("cross-svgrepo-com"))
-
-        with tag("button", id="buttonLeftLeft", klass="menuButton"):
-            doc.asis(get_icon("chevron-left-double-svgrepo-com"))
-
-        with tag("button", id="buttonLeft", klass="menuButton"):
-            doc.asis(get_icon("chevron-left-svgrepo-com"))
-
-        with tag("button", id="buttonRight", klass="menuButton"):
-            doc.asis(get_icon("chevron-right-svgrepo-com"))
-
-        with tag("button", id="buttonRightRight", klass="menuButton"):
-            doc.asis(get_icon("chevron-right-double-svgrepo-com"))
-
-        with tag("input", "required", type="number", id="pageIdxInput", min=1, max=num_pages, value=1, size=3):
-            pass
-
-        with tag("span", id="pageIdxDisplay"):
-            pass
-
-        # workaround for yomichan including the menu bar in the {sentence} field when mining for some reason
-        with tag("span", style="color:rgba(255,255,255,0.1);font-size:1px;"):
-            text("。")
-
-        dropdown_menu(doc, tag, text)
-
-
-def dropdown_menu(doc, tag, text):
-    def option_click(id_, text_content):
-        with tag("a", href="#", klass="dropdown-option", id=id_):
-            text(text_content)
-
-    def option_toggle(id_, text_content):
-        with tag("label", klass="dropdown-option"):
-            text(text_content)
-
-            with tag("input", type="checkbox", id=id_):
-                pass
-
-    def option_select(id_, text_content, values):
-        with tag("label", klass="dropdown-option"):
-            text(text_content)
-            with tag("select", id=id_):
-                for value in values:
-                    with tag("option", value=value):
-                        text(value)
-
-    def option_color(id_, text_content, value):
-        with tag("label", klass="dropdown-option"):
-            text(text_content)
-            with tag("input", type="color", value=value, id=id_):
-                pass
-
-    with tag("div", klass="dropdown"):
-        with tag("button", id="dropbtn", klass="menuButton"):
-            doc.asis(get_icon("menu-hamburger-svgrepo-com"))
-
-        with tag("div", klass="dropdown-content"):
-            with tag("div", klass="buttonRow"):
-                with tag("button", id="menuFitToScreen", klass="menuButton"):
-                    doc.asis(get_icon("expand-svgrepo-com"))
-                with tag("button", id="menuFitToWidth", klass="menuButton"):
-                    doc.asis(get_icon("expand-width-svgrepo-com"))
-                with tag("button", id="menuOriginalSize", klass="menuButton"):
-                    text("1:1")
-                with tag("button", id="menuFullScreen", klass="menuButton"):
-                    doc.asis(get_icon("fullscreen-svgrepo-com"))
-
-            option_select(
-                "menuDefaultZoom",
-                "on page turn: ",
-                [
-                    "fit to screen",
-                    "fit to width",
-                    "original size",
-                    "keep zoom level",
-                ],
-            )
-            option_toggle("menuR2l", "right to left")
-            option_toggle("menuDoublePageView", "display two pages ")
-            option_toggle("menuHasCover", "first page is cover ")
-            option_toggle("menuCtrlToPan", "ctrl+mouse to move ")
-            option_toggle("menuDisplayOCR", "OCR enabled ")
-            option_toggle("menuTextBoxBorders", "display boxes outlines ")
-            option_toggle("menuEditableText", "editable text ")
-            option_select("menuFontSize", "font size: ", ["auto", 9, 10, 11, 12, 14, 16, 18, 20, 24, 32, 40, 48, 60])
-            option_toggle("menuEInkMode", "e-ink mode ")
-            option_toggle("menuToggleOCRTextBoxes", "toggle OCR text boxes on click")
-            option_color("menuBackgroundColor", "background color", "#C4C3D0")
-            option_click("menuReset", "reset settings")
-            option_click("menuAbout", "about/help")
-
-
-def get_page_html(result, img_path):
-    doc, tag, text = Doc().tagtext()
-
-    # Smaller letters on top (fork rule): where boxes overlap, dialogue lies over the sound effect
-    # around it. Measured on the detected lines, before the cap; then the page as the .mokuro has it.
-    z_idxs = stacking(result["blocks"])
-    result = cap_page(result)
-
-    with tag("div", klass="pageContainer", style=get_container_style(result, quote(str(img_path.as_posix())))):
-        for result_blk, z_index in zip(result["blocks"], z_idxs):
-            box_style = get_box_style(result_blk, z_index, result["img_width"], result["img_height"])
-            placed = layout_block(result_blk)  # each line on its quad, as readers of the .mokuro draw it
-            with tag("div", klass="textBox perLine" if placed else "textBox", style=box_style):
-                for i, line in enumerate(result_blk["lines"]):
-                    with tag("p", style=get_line_style(placed[i]) if placed else None):
-                        text(shown(line))
-
-    html = doc.getvalue()
-    return html
-
-
-def get_box_style(result_blk, z_index, W, H, expand=0):
-    xmin, ymin, xmax, ymax = result_blk["box"]
-    w = xmax - xmin
-    h = ymax - ymin
-
-    xmin = np.clip(xmin - int(w * expand / 2), 0, W)
-    ymin = np.clip(ymin - int(h * expand / 2), 0, H)
-    xmax = np.clip(xmax + int(w * expand / 2), 0, W)
-    ymax = np.clip(ymax + int(h * expand / 2), 0, H)
-
-    w = xmax - xmin
-    h = ymax - ymin
-
-    font_size = result_blk["font_size"]
-    font_size = np.clip(font_size, 12, 32)
-
-    box_style = {
-        "left": xmin,
-        "top": ymin,
-        "width": w,
-        "height": h,
-        "font-size": f"{font_size}px",
-        "z-index": z_index,
+def block_data(raw):
+    """A page-cache block as the viewer draws it."""
+    letters = largest_letters(raw)  # before the cap, for stacking
+    b = cap_block(raw)  # as the .mokuro has it
+    return {
+        "box": b["box"],
+        "v": bool(b.get("vertical")),
+        "fs": b.get("font_size") or 16,
+        "fs_raw": b.get("font_size_raw") or b.get("font_size") or 16,
+        "lines": [shown(line) for line in b.get("lines", [])],
+        "at": layout_block(b),
+        "big": round(letters, 1),
     }
-
-    if result_blk["vertical"]:
-        box_style["writing-mode"] = "vertical-rl"
-
-    box_style = " ".join(f"{k}:{v};" for k, v in box_style.items())
-    return box_style
 
 
 def stacking(blocks):
-    """z-index per block: a block's largest letters decide (a balloon may mix sizes); larger
-    letters lower, smaller ones on top; equal letters by box area, the larger below."""
+    """The viewer's drawing order, as a rank per block (later lies on top): a block's largest
+    letters decide (a balloon may mix sizes), larger letters lower; equal letters, the larger box below."""
 
     def key(i):
         b = blocks[i]
@@ -316,19 +53,359 @@ def stacking(blocks):
     return z
 
 
-def get_line_style(line):
-    style = f"left:{line['x']}px; top:{line['y']}px; font-size:{line['fs']}px; letter-spacing:{line['ls']}px;"
-    if line.get("rot"):
-        style += f" transform:rotate({line['rot']}deg); transform-origin:{line['ox']}px {line['oy']}px;"
-    return style
+def render(pages, volume_id, volume_name, title):
+    data = json.dumps({"id": volume_id, "pages": pages}, ensure_ascii=False, separators=(",", ":"))
+    data = data.replace("</", "<\\/")  # can't end the <script> early
+    heading = volume_name if not title or title == volume_name else f"{volume_name} – {title}"
+    text = TEMPLATE.replace("{{MAX_FONT_SIZE}}", str(MAX_FONT_SIZE)).replace("{{STORE}}", "mokuro:")
+    return text.replace("{{TITLE}}", html_lib.escape(heading)).replace("{{DATA}}", data)
 
 
-def get_container_style(result, img_path):
-    style = {"width": result["img_width"], "height": result["img_height"], "background-image": f'url("{img_path}")'}
+def generate_legacy_html(volume: Volume, as_one_file=True, is_demo=False, ignore_errors=False):
+    """Writes <volume>.html beside the volume folder, from the page cache. Always one file:
+    `as_one_file` and `is_demo` are kept for mokuro's callers and change nothing."""
+    assert volume.path_in.is_dir(), f"{volume.path_in} must be a directory"
+    pages = []
+    for img_path_rel in volume.get_img_paths().values():
+        try:
+            json_path = (volume.path_ocr_cache / img_path_rel).with_suffix(".json")
+            assert json_path.is_file(), f"missing {json_path}"
+            result = load_json(json_path)
+            parts = [volume.path_in.name, *img_path_rel.as_posix().split("/")]
+            pages.append({
+                "src": "/".join(quote(part) for part in parts),
+                "w": result["img_width"],
+                "h": result["img_height"],
+                "blocks": [block_data(b) for b in result.get("blocks", [])],
+            })
+        except Exception as e:
+            if ignore_errors:
+                logger.error(e)
+            else:
+                raise
+    title = volume.title.name if volume.title is not None else None
+    page = render(pages, volume.uuid or volume.name, volume.name, title)
+    (volume.path_title / (volume.path_in.name + ".html")).write_text(page, encoding="utf-8")
 
-    style = " ".join(f"{k}:{v};" for k, v in style.items())
-    return style
 
+# Copied from bokuno's html.py (MIT). Change it there first, then copy it here.
+TEMPLATE = r"""<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root { --bg: #1b1b1d; --bar: #2a2a2e; --fg: #e8e8ea; --muted: #9a9aa2; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: system-ui, sans-serif; overflow: hidden; }
+#bar { position: fixed; inset: 0 0 auto 0; height: 40px; display: flex; gap: 6px; align-items: center; padding: 0 8px;
+  background: var(--bar); z-index: 10; transition: transform .2s; font-size: 14px;
+  overflow-x: auto; scrollbar-width: none; } /* a phone scrolls the bar sideways rather than cut off a button */
+#bar::-webkit-scrollbar { display: none; }
+#bar.hidden { transform: translateY(-100%); }
+/* Brings the hidden bar back: a button in a corner, away from the text, invisible until pointed at (it still
+   takes clicks and taps), so it never shows on a page someone looks at or prints. */
+#showBar { position: fixed; top: 8px; right: 8px; z-index: 11; width: 34px; height: 34px; border-radius: 50%;
+  border: 1px solid #44444a; background: var(--bar); color: var(--fg); font: inherit; font-size: 16px; cursor: pointer;
+  opacity: 0; display: none; }
+#showBar:hover, #showBar:focus-visible { opacity: 1; }
+body.bar-hidden #showBar { display: block; }
+@media print { #bar, #showBar { display: none !important; } }
+#bar button { background: none; border: 1px solid #44444a; color: var(--fg); border-radius: 6px; height: 28px; padding: 0 10px; cursor: pointer; font: inherit;
+  white-space: nowrap; flex: none; }
+#bar > * { flex: none; }
+#bar .gap { flex: 1 0 0; }
+@media (max-width: 600px) {
+  #bar { gap: 4px; padding: 0 4px; }
+  #bar button { padding: 0 7px; }
+  #bar input { width: 3.2em; }
+}
+#bar button[aria-pressed="true"] { background: #3d4a66; border-color: #5a6c94; }
+#bar input { width: 4.5em; background: #1f1f22; color: var(--fg); border: 1px solid #44444a; border-radius: 6px; height: 28px; text-align: center; font: inherit; }
+#bar .muted { color: var(--muted); }
+#stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; }
+#stage.dragging { cursor: grabbing; }
+#spread { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; flex-direction: row-reverse; align-items: flex-start; }
+.page { position: relative; background-size: 100% 100%; background-repeat: no-repeat; background-color: #fff; flex: none; }
+/* A box is exactly the detected text: its hidden text is clipped, so a big sound effect can't spread an
+   invisible area over the dialogue next to it. Hovered, opened or with all text shown, the text may spill out. */
+.block { position: absolute; overflow: hidden; color: transparent; border: 1px solid transparent; cursor: text; line-height: 1.15;
+  font-family: "Noto Sans JP", "Hiragino Sans", "Yu Gothic", "Meiryo", sans-serif; }
+.block p { margin: 0; white-space: nowrap; }
+/* Lines placed one by one (from the line rectangles): a line is exactly as thick as its font size. */
+.block.placed { border: 0; }
+.block.placed p { position: absolute; line-height: 1; font-kerning: none; }
+.block.v { writing-mode: vertical-rl; }
+.block:hover, .block.open, .show-text .block { overflow: visible; color: #000; background: rgba(255, 255, 255, .96); z-index: 2; }
+/* The detector's boxes hug the letters. When the text shows, a white margin covers the edges of the original:
+   0.11 font sizes along the text and 0.05 across it, the room a block detector's boxes have here. It
+   takes no clicks, so the clickable area stays the box. */
+.block::before { content: ""; position: absolute; z-index: -1; display: none; pointer-events: none;
+  background: rgba(255, 255, 255, .96); inset: calc(-1 * var(--across)) calc(-1 * var(--along)); }
+.block.v::before { inset: calc(-1 * var(--along)) calc(-1 * var(--across)); }
+.block:hover::before, .block.open::before, .show-text .block::before { display: block; }
+.block:hover p, .block.open p, .show-text .block p { background: rgba(255, 255, 255, .96); }
+.block::selection, .block p::selection { background: #b3d4ff; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="prev" title="Previous page (→)">‹</button>
+  <input id="num" inputmode="numeric" aria-label="Page"><span class="muted" id="total"></span>
+  <button id="next" title="Next page (←)">›</button>
+  <span class="gap"></span>
+  <button id="spreadBtn" aria-pressed="false" title="Two pages (D)">2 pages</button>
+  <button id="coverBtn" aria-pressed="true" title="First page alone in two-page view (C)">Cover alone</button>
+  <button id="textBtn" aria-pressed="false" title="Show all text (T)">Text</button>
+  <button id="fullBtn" aria-pressed="false" title="Full screen (F)">Full screen</button>
+  <button id="hideBtn" title="Hide this bar (H). The ☰ button in the corner or H brings it back.">Hide</button>
+</div>
+<button id="showBar" aria-label="Show the bar (H)" title="Show the bar (H)">☰</button>
+<div id="stage"><div id="spread"></div></div>
+<script id="data" type="application/json">{{DATA}}</script>
+<script>
+(() => {
+  "use strict";
+  const data = JSON.parse(document.getElementById("data").textContent);
+  const pages = data.pages;
+  const MAX_FONT_SIZE = {{MAX_FONT_SIZE}};
+  const $ = (id) => document.getElementById(id);
+  const stage = $("stage"), spread = $("spread"), bar = $("bar");
+  const key = "{{STORE}}" + data.id; // the reading position, per volume
 
-def get_icon(name):
-    return (ICONS_PATH / name).with_suffix(".svg").read_text()
+  const state = { page: 0, spread: false, cover: true, text: false, barHidden: false };
+  try { Object.assign(state, JSON.parse(localStorage.getItem(key) || "{}")); } catch (e) {}
+  const save = () => { try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) {} };
+
+  let view = { scale: 1, zoom: 1, x: 0, y: 0 };
+
+  // Pages shown together: in two-page view, pairs (with the cover alone if chosen).
+  function group(i) {
+    if (!state.spread) return [i];
+    const offset = state.cover ? 1 : 0;
+    if (state.cover && i === 0) return [0];
+    const first = i - ((i - offset) % 2 + 2) % 2;
+    const g = [first];
+    if (first + 1 < pages.length) g.push(first + 1);
+    return g;
+  }
+
+  function blockEl(b, page) {
+    const el = document.createElement("div");
+    el.className = "block" + (b.v ? " v" : "");
+    const [x0, y0, x1, y1] = b.box;
+    el.style.top = y0 + "px";
+    el.style.height = (y1 - y0) + "px";
+    el.style.width = (x1 - x0) + "px";
+    if (b.v) el.style.right = (page.w - x1) + "px"; // columns grow leftwards from the right edge
+    else el.style.left = x0 + "px";
+    el.style.fontSize = Math.min(MAX_FONT_SIZE, b.fs) + "px"; // never huge
+    const detected = b.fs_raw || b.fs;
+    el.style.setProperty("--along", (0.11 * detected).toFixed(1) + "px"); // white margin, from the detected size
+    el.style.setProperty("--across", (0.05 * detected).toFixed(1) + "px");
+    b.lines.forEach((line, i) => {
+      const p = document.createElement("p");
+      p.textContent = line;
+      const at = b.at && b.at[i];
+      if (at) { // each line on its own rectangle, at its own size and character step
+        el.classList.add("placed");
+        p.style.left = at.x + "px";
+        p.style.top = at.y + "px";
+        p.style.fontSize = at.fs + "px";
+        if (at.ls) p.style.letterSpacing = at.ls + "px";
+        if (at.rot) { // a tilted line (other OCR keeps them; bokuno writes none), turned around its centre
+          p.style.transformOrigin = at.ox + "px " + at.oy + "px";
+          p.style.transform = "rotate(" + at.rot + "deg)";
+        }
+      }
+      el.appendChild(p);
+    });
+    el.addEventListener("click", (e) => { e.stopPropagation(); el.classList.toggle("open"); });
+    return el;
+  }
+
+  function render() {
+    state.page = Math.min(Math.max(0, state.page), Math.max(0, pages.length - 1));
+    spread.replaceChildren();
+    for (const i of group(state.page)) {
+      const page = pages[i];
+      const el = document.createElement("div");
+      el.className = "page";
+      el.style.width = page.w + "px";
+      el.style.height = page.h + "px";
+      el.style.backgroundImage = 'url("' + page.src + '")';
+      // Smaller letters on top: later boxes lie on top, so where boxes overlap, dialogue lies over
+      // the sound effect around it. A block's largest letters decide (lines.largest_letters, before
+      // the cap: a balloon may mix sizes); equal letters, the larger box below.
+      const area = (b) => (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]);
+      const letters = (b) => b.big ?? (b.fs_raw || b.fs);
+      const order = (a, c) => letters(c) - letters(a) || area(c) - area(a);
+      for (const b of [...page.blocks].sort(order)) el.appendChild(blockEl(b, page));
+      spread.appendChild(el);
+    }
+    document.body.classList.toggle("show-text", state.text);
+    $("num").value = pages.length ? group(state.page).map((i) => i + 1).join("-") : "0";
+    $("total").textContent = "/ " + pages.length;
+    $("spreadBtn").setAttribute("aria-pressed", state.spread);
+    $("coverBtn").setAttribute("aria-pressed", state.cover);
+    $("coverBtn").style.display = state.spread ? "" : "none";
+    $("textBtn").setAttribute("aria-pressed", state.text);
+    fit();
+    save();
+  }
+
+  function fit() {
+    const g = group(state.page).map((i) => pages[i]);
+    const w = g.reduce((s, p) => s + p.w, 0) || 1;
+    const h = Math.max(1, ...g.map((p) => p.h));
+    const top = bar.classList.contains("hidden") ? 0 : bar.offsetHeight; // keep the page clear of the bar
+    const height = Math.max(1, stage.clientHeight - top);
+    view = { scale: Math.min(stage.clientWidth / w, height / h), zoom: 1, x: 0, y: 0 };
+    view.x = (stage.clientWidth - w * view.scale) / 2;
+    view.y = top + (height - h * view.scale) / 2;
+    apply();
+  }
+
+  function apply() {
+    spread.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale * view.zoom})`;
+  }
+
+  function go(delta) {
+    const g = group(state.page);
+    const next = delta > 0 ? g[g.length - 1] + 1 : g[0] - 1;
+    if (next < 0 || next >= pages.length) return;
+    state.page = next;
+    render();
+  }
+
+  function zoomAt(factor, cx, cy) {
+    const old = view.scale * view.zoom;
+    view.zoom = Math.min(8, Math.max(0.5, view.zoom * factor));
+    const k = (view.scale * view.zoom) / old;
+    view.x = cx - (cx - view.x) * k;
+    view.y = cy - (cy - view.y) * k;
+    apply();
+  }
+
+  // Panning and page turns. A press that doesn't move is a click: left third = next page
+  // (manga reads right to left), right third = previous. Two fingers zoom (the page blocks the
+  // browser's own pinch, which would zoom the bar too).
+  let drag = null;
+  const fingers = new Map();
+  let pinch = null;
+  const pair = () => {
+    const [a, b] = [...fingers.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  };
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch") fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (fingers.size === 2) {
+      pinch = { ...pair(), zoom: view.zoom, x: view.x, y: view.y };
+      drag = null;
+      stage.classList.remove("dragging");
+      return;
+    }
+    if (e.target.closest(".block")) return; // leave text selectable
+    drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && fingers.size >= 2) {
+      const now = pair();
+      view.zoom = Math.min(8, Math.max(0.5, pinch.zoom * now.d / pinch.d));
+      const k = view.zoom / pinch.zoom; // the point under the fingers stays under them
+      view.x = now.mx - (pinch.mx - pinch.x) * k;
+      view.y = now.my - (pinch.my - pinch.y) * k;
+      apply();
+      return;
+    }
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) { drag.moved = true; stage.classList.add("dragging"); }
+    if (drag.moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; apply(); }
+  });
+  const lift = (e) => {
+    fingers.delete(e.pointerId);
+    if (pinch && fingers.size < 2) { pinch = null; drag = null; return true; } // a pinch is no tap
+    return false;
+  };
+  stage.addEventListener("pointercancel", (e) => { lift(e); drag = null; stage.classList.remove("dragging"); });
+  stage.addEventListener("pointerup", (e) => {
+    if (lift(e) || !drag) return;
+    stage.classList.remove("dragging");
+    // The outer thirds turn the page. The middle does nothing: a misplaced tap on a phone shouldn't
+    // bring back the bar (it has its own button in the corner).
+    if (!drag.moved) {
+      document.querySelectorAll(".block.open").forEach((b) => b.classList.remove("open"));
+      const third = stage.clientWidth / 3;
+      if (e.clientX < third) go(1);
+      else if (e.clientX > 2 * third) go(-1);
+    }
+    drag = null;
+  });
+  stage.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
+  }, { passive: false });
+  stage.addEventListener("dblclick", (e) => { if (!e.target.closest(".block")) fit(); });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.target === $("num")) return;
+    const k = e.key;
+    if (k === "ArrowLeft" || k === "PageDown" || k === " ") { e.preventDefault(); go(1); }
+    else if (k === "ArrowRight" || k === "PageUp") { e.preventDefault(); go(-1); }
+    else if (k === "Home") { state.page = 0; render(); }
+    else if (k === "End") { state.page = pages.length - 1; render(); }
+    else if (k === "d" || k === "D") { state.spread = !state.spread; render(); }
+    else if (k === "c" || k === "C") { state.cover = !state.cover; render(); }
+    else if (k === "t" || k === "T") { state.text = !state.text; render(); }
+    else if (k === "0") fit();
+    else if (k === "h" || k === "H") toggleBar();
+    else if ((k === "f" || k === "F") && document.fullscreenEnabled) toggleFullscreen();
+  });
+
+  function toggleBar() {
+    state.barHidden = !state.barHidden;
+    showBarState();
+    save();
+    fit();
+  }
+  function showBarState() {
+    bar.classList.toggle("hidden", state.barHidden);
+    document.body.classList.toggle("bar-hidden", state.barHidden);
+  }
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else document.documentElement.requestFullscreen().catch(() => {});
+  }
+  document.addEventListener("fullscreenchange", () => {
+    $("fullBtn").setAttribute("aria-pressed", !!document.fullscreenElement);
+    fit();
+  });
+
+  $("fullBtn").hidden = !document.fullscreenEnabled;
+  $("fullBtn").onclick = () => toggleFullscreen();
+  $("hideBtn").onclick = () => toggleBar();
+  $("showBar").onclick = () => toggleBar();
+  showBarState();
+  $("prev").onclick = () => go(-1);
+  $("next").onclick = () => go(1);
+  $("spreadBtn").onclick = () => { state.spread = !state.spread; render(); };
+  $("coverBtn").onclick = () => { state.cover = !state.cover; render(); };
+  $("textBtn").onclick = () => { state.text = !state.text; render(); };
+  $("num").addEventListener("change", () => {
+    const n = parseInt($("num").value, 10);
+    if (!isNaN(n)) state.page = n - 1;
+    render();
+    $("num").blur();
+  });
+  window.addEventListener("resize", fit);
+  render();
+})();
+</script>
+</body>
+</html>
+"""
